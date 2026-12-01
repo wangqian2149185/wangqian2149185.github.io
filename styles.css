@@ -52,6 +52,27 @@ body {
 .research-feature { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 30px; padding: clamp(20px, 3vw, 36px); border: 1px solid hsl(var(--border)); border-radius: 12px; background: hsl(var(--card)); box-shadow: 0 18px 60px hsl(var(--shadow)); }
 .research-feature:hover, .research-feature:focus-visible { border-color: hsl(var(--primary)); }
 .research-feature:focus-visible { outline: 3px solid hsl(var(--primary)); outline-offset: 4px; }
+
+.project-eval-feature {
+  margin-bottom: 24px;
+}
+
+.project-eval-result {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  padding: 20px 24px;
+  border-radius: 8px;
+  background: hsl(var(--primary) / .1);
+  color: hsl(var(--muted-foreground));
+}
+
+.project-eval-result strong {
+  color: hsl(var(--primary));
+  font-size: clamp(2rem, 4vw, 3.5rem);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
 .research-feature h3 { font-size: clamp(1.5rem, 2.6vw, 2rem); line-height: 1.18; margin: 20px 0 16px; }
 .research-feature p { color: hsl(var(--muted-foreground)); }
 .research-read { display: inline-block; color: hsl(var(--primary)); font-weight: 800; margin-top: 18px; }
@@ -487,6 +508,11 @@ h3 {
   border-color: transparent;
   background: linear-gradient(135deg, hsl(var(--primary)), hsl(var(--accent)));
   color: white;
+}
+
+.hero-eval-link {
+  margin: 16px 0 14px;
+  max-width: 100%;
 }
 
 .hero-meta {

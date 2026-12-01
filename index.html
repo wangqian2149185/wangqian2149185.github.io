@@ -14,9 +14,9 @@
       const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
       document.documentElement.dataset.theme = savedTheme || (prefersDark ? "dark" : "light");
     </script>
-    <link rel="stylesheet" href="styles.css?v=20261115-8">
+    <link rel="stylesheet" href="styles.css?v=20261201-1">
     <link rel="stylesheet" href="typography.css?v=20261115-1">
-    <script src="script.js?v=20261115-6" defer></script>
+    <script src="script.js?v=20261201-1" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content" data-i18n="skip">Skip to content</a>
@@ -73,6 +73,7 @@
               <span class="hero-name" data-i18n="heroName">I'm Qian Wang</span>
               <span class="gradient-text" data-i18n="heroLine">Human judgment, AI leverage, scientific rigor.</span>
             </h1>
+            <a class="button primary hero-eval-link" href="https://github.com/wangqian2149185/structural-reasoning-eval-demo#readme" data-i18n="ctaStructuralEval">AI Structural Reasoning Eval ↗</a>
             <p class="hero-copy" data-i18n="heroCopy" aria-live="polite">
               “A technological revolution does not create mediocrity. It reveals
               it. AI frightens people not only because it is powerful, but because
@@ -80,7 +81,7 @@
             </p>
 
             <div class="hero-actions" aria-label="Primary links">
-              <a class="button primary" href="#research" data-i18n="ctaWork">View work</a>
+              <a class="button" href="#research" data-i18n="ctaWork">View work</a>
               <a class="button" href="mailto:wangqian01222026@gmail.com" data-i18n="ctaContact">Contact</a>
               <a class="button" href="pages/learn-llm.html" data-i18n="ctaLearnLlm">Learn LLM with me</a>
               <a class="button" href="pages/chemistry/index.html" data-i18n="ctaLearnChemistry">Learn Chemistry</a>
@@ -332,6 +333,19 @@
             <p class="eyebrow" data-i18n="projectsEyebrow">Projects</p>
             <h2 data-i18n="projectsTitle">Selected work</h2>
           </div>
+
+          <a class="research-feature project-eval-feature" href="https://github.com/wangqian2149185/structural-reasoning-eval-demo/tree/main/figures">
+            <div class="research-feature-copy">
+              <span class="badge" data-i18n="structuralEvalBadge">Scientific AI evaluation</span>
+              <h3 data-i18n="structuralEvalTitle">Evaluating AI Agents on Structural Reasoning</h3>
+              <p data-i18n="structuralEvalSummary">I designed a held-out structural biology task and scored 11 models on the same setup, with three attempts per model.</p>
+              <span class="research-read" data-i18n="structuralEvalLink">View the six result figures on GitHub ↗</span>
+            </div>
+            <div class="project-eval-result">
+              <strong>6 / 33</strong>
+              <span data-i18n="structuralEvalResult">attempts passed on one task</span>
+            </div>
+          </a>
 
           <div class="project-grid">
             <a class="project-card" href="https://github.com/wangqian2149185/sci-writer" target="_blank" rel="noopener noreferrer">

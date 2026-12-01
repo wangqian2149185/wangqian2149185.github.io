@@ -34,6 +34,13 @@ const translations = {
     heroLine: "Human judgment, AI leverage, scientific rigor.",
     heroCopy:
       "“A technological revolution does not create mediocrity. It reveals it. AI frightens people not only because it is powerful, but because it exposes how shallow some of our moats really were.”",
+    ctaStructuralEval: "AI Structural Reasoning Eval ↗",
+    structuralEvalBadge: "Scientific AI evaluation",
+    structuralEvalTitle: "Evaluating AI Agents on Structural Reasoning",
+    structuralEvalSummary:
+      "I designed a held-out structural biology task and scored 11 models on the same setup, with three attempts per model.",
+    structuralEvalLink: "View the six result figures on GitHub ↗",
+    structuralEvalResult: "attempts passed on one task",
     ctaWork: "View work",
     ctaContact: "Contact",
     ctaLearnLlm: "Learn LLM with me",
@@ -167,6 +174,13 @@ const translations = {
     heroLine: "人类判断、人工智能赋能、科学严谨性。",
     heroCopy:
       "“AI 让人焦虑，不是因为它夺走了才华，而是因为它照出了许多才华从未存在过。”",
+    ctaStructuralEval: "AI 结构推理评测 ↗",
+    structuralEvalBadge: "科学 AI 评测",
+    structuralEvalTitle: "评测 AI 智能体的结构推理能力",
+    structuralEvalSummary:
+      "我设计了一道保密的结构生物学评测题，在相同条件下测试了 11 个模型，每个模型尝试三次。",
+    structuralEvalLink: "在 GitHub 查看六张结果图 ↗",
+    structuralEvalResult: "同一道题的通过次数",
     ctaWork: "查看项目",
     ctaContact: "联系我",
     ctaLearnLlm: "和我一起学 LLM",
