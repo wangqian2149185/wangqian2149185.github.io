@@ -499,7 +499,7 @@ function setType(sp, t) { sp.type = t; sp.sure = true; assignRoles(sp); }
 /* ---------------- projections of a 3D spectrum (max |v| along the dropped axis) ----------------
    kind 'HN': drop 13C -> (15N, HN) plane, used for HSQC calibration and as a root spectrum
    kind 'HC': drop 15N -> (13C, HN) plane, used to calibrate 13C between 3D spectra */
-const PROJ_COLORS = { HNCACB: '#c0392b', CBCACONH: '#1f6fb4', HNCA: '#8a6d00', HNCOCA: '#2c6e49', HNCO: '#7b4173', HNCACO: '#0f766e' };
+const PROJ_COLORS = { HNCACB: '#c0392b', CBCACONH: '#1f6fb4', HNCA: '#8a6d00', HNCOCA: '#2c6e49', HNCO: '#7b4173', HNCACO: '#0f766e', CCCONH: '#5c7a1e' };
 function makeProjection(P, kind) {
   kind = kind || 'HN';
   const hA = axOf(P, 'HN'), nA = axOf(P, 'N'), cA = axOf(P, 'C');
@@ -1670,34 +1670,43 @@ function autoAlign(ref, sp) {
   const pairs = []; for (const a of A) { let bb = null, bd = Infinity;
     for (const b of B) { const dh = (b.H + best.dH - a.H) / tH, dn = (b.N + best.dN - a.N) / tN, d = dh * dh + dn * dn; if (d < bd) { bd = d; bb = b; } }
     if (bd <= 1) pairs.push([a, bb]); }
+  // too few agreeing peaks: the search found noise, so leave the offsets alone
+  if (pairs.length < Math.max(5, Math.round(0.1 * A.length))) return null;
   if (pairs.length >= 3) { best.dH = pairs.reduce((s, [a, b]) => s + a.H - b.H, 0) / pairs.length; best.dN = pairs.reduce((s, [a, b]) => s + a.N - b.N, 0) / pairs.length; }
   return { dH: best.dH, dN: best.dN, matched: pairs.length, of: A.length };
 }
-let CAL_TAB = 'HN';
+let CAL_TAB = 'HN', CAL_CG = 'ali';
+const CAL_HIDE = new Set();          // spectra the user excluded from the calibration view (kept between openings)
+const projClass = sp => { const P = sp.parent ? specById(sp.parent) : null; return P ? cClass(P) : 'ali'; };
 function openCalibration() {
   const hs = hsqcSpec();
   const listHN = [hs, ...rootSpecs().filter(s => s !== hs)].filter(Boolean);
-  const listHC = S.specs.filter(s => s.type === 'PROJC');
-  if (!listHN.length && !listHC.length) { setStatus('Nothing to calibrate.', true); return; }
+  const allHC = S.specs.filter(s => s.type === 'PROJC');
+  if (!listHN.length && !allHC.length) { setStatus('Nothing to calibrate.', true); return; }
+  const groups = ['ali', 'co'].filter(k => allHC.some(s => projClass(s) === k));
+  if (groups.length && !groups.includes(CAL_CG)) CAL_CG = groups[0];
   const first = !S.calibrated && isAssign();
-  const F = floatPanel('calib', 'Calibrate spectra', Math.min(1020, innerWidth - 40), Math.min(680, innerHeight - 90), () => {
+  const F = floatPanel('calib', 'Calibrate spectra', Math.min(1060, innerWidth - 40), Math.min(700, innerHeight - 90), () => {
     if (!S.calibrated) { S.calibrated = true; setStatus('Calibration closed — assignment can start. Pick HSQC peaks (Auto-pick…) if none yet.'); scheduleAutosave(); }
   });
   const B = F.body; B.innerHTML = ''; B.style.flexDirection = 'row';
-  const side = el('div', { style: 'width:340px;flex:none;overflow:auto;display:flex;flex-direction:column;gap:6px' });
+  const side = el('div', { style: 'width:350px;flex:none;overflow:auto;display:flex;flex-direction:column;gap:6px' });
   const right = el('div', { style: 'flex:1;display:flex;flex-direction:column;gap:6px;min-width:0' });
   const tabs = el('div', { class: 'row', style: 'margin:0' });
   const wrap = el('div', { class: 'cvwrap', style: 'border:1px solid var(--line);border-radius:7px' }); const cv = el('canvas'); wrap.append(cv);
   right.append(tabs, wrap); B.append(side, right);
-  const shown = new Set([...listHN, ...listHC].map(s => s.id));
-  const list = () => CAL_TAB === 'HN' ? listHN : listHC;
+  const isOn = sp => !CAL_HIDE.has(sp.id);
+  const list = () => CAL_TAB === 'HN' ? listHN : allHC.filter(s => projClass(s) === CAL_CG);
+  const active = () => list().filter(isOn);
   const yRole = () => CAL_TAB === 'HN' ? 'N' : 'C';
   const axesOf = sp => ({ xa: axOf(sp, 'HN'), ya: axOf(sp, yRole()) });
   const viewFor = () => {
-    const L = list(); if (!L.length) return { xLo: 6, xHi: 11, yLo: 100, yHi: 135 };
+    const L = active().length ? active() : list(); if (!L.length) return { xLo: 6, xHi: 11, yLo: 100, yHi: 135 };
     if (CAL_TAB === 'HN') return defaultView2D(L[0]);
-    const rx = rangeOf(L[0].axes[axOf(L[0], 'HN')]), ry = rangeOf(L[0].axes[axOf(L[0], 'C')]);
-    return { xLo: Math.max(rx[0], 5.6), xHi: Math.min(rx[1], 11.3), yLo: Math.max(ry[0], 8), yHi: Math.min(ry[1], 78) };
+    const rx = rangeOf(L[0].axes[axOf(L[0], 'HN')]); let ry = null;
+    for (const sp of L) { const r = rangeOf(sp.axes[axOf(sp, 'C')]); ry = ry ? [Math.min(ry[0], r[0]), Math.max(ry[1], r[1])] : r; }
+    const win = CAL_CG === 'co' ? [168, 184] : [8, 78];
+    return { xLo: Math.max(rx[0], 5.6), xHi: Math.min(rx[1], 11.3), yLo: Math.max(ry[0], win[0]), yHi: Math.min(ry[1], win[1]) };
   };
   const plot = new Plot(cv, {
     bounds: () => { const L = list(); if (!L.length) return null; let b = null;
@@ -1705,9 +1714,9 @@ function openCalibration() {
         b = b ? { xLo: Math.min(b.xLo, rx[0]), xHi: Math.max(b.xHi, rx[1]), yLo: Math.min(b.yLo, ry[0]), yHi: Math.max(b.yHi, ry[1]) } : { xLo: rx[0], xHi: rx[1], yLo: ry[0], yHi: ry[1] }; }
       return b; },
     titles: () => ['1H (ppm)', (CAL_TAB === 'HN' ? '15N' : '13C') + ' (ppm)'],
-    layer: (o, p) => { for (const sp of list()) { if (!shown.has(sp.id)) continue; const { xa, ya } = axesOf(sp);
+    layer: (o, p) => { for (const sp of active()) { const { xa, ya } = axesOf(sp);
       const sv = sp.neg.on; sp.neg.on = false; drawSpectrum(o, sp, xa, ya, p.view, v => p.X(v), v => p.Y(v), null, p.P.w, p.P.h, { pcol: sp.pos.col, lw: 0.9 }); sp.neg.on = sv; } },
-    onContour: dir => { for (const sp of list()) if (shown.has(sp.id)) sp.pos.lev = clamp(sp.pos.lev * Math.pow(1.12, dir), 0.5, 500); plot.dirty = true; plot.req(); rebuild(); },
+    onContour: dir => { for (const sp of active()) sp.pos.lev = clamp(sp.pos.lev * Math.pow(1.12, dir), 0.5, 500); plot.dirty = true; plot.req(); rebuild(); },
     reset: () => { plot.view = viewFor(); },
   });
   plot.view = CAL_TAB === 'HN' && mainPlot && mainPlot.view && mainSpec() && axOf(mainSpec(), 'N') >= 0 ? Object.assign({}, mainPlot.view) : viewFor();
@@ -1723,42 +1732,77 @@ function openCalibration() {
       btn('−−', () => bump(-5), 'ghost sm'), btn('−', () => bump(-1), 'ghost sm'), inp, btn('+', () => bump(1), 'ghost sm'), btn('++', () => bump(5), 'ghost sm'), 'ppm');
   };
   const afterC = role => { if (role === 'C') S.ss.forEach(classify); };
+  const expName = sp => { const P = sp.parent ? specById(sp.parent) : sp; return P ? (EXP[P.type] || {}).name || P.type : sp.name; };
+  const alignHN = sp => {
+    const hA = axOf(sp, 'HN'), nA = axOf(sp, 'N'), r = autoAlign(hs, sp); if (!r) return null;
+    setOffset(sp, 'HN', +(sp.axes[hA].offset + r.dH).toFixed(4)); setOffset(sp, 'N', +(sp.axes[nA].offset + r.dN).toFixed(3)); return r;
+  };
+  const alignC = P => estimateCOffset(P, true);
+  const setTab = (tab, cg) => { CAL_TAB = tab; if (cg) CAL_CG = cg; plot.view = viewFor(); drawTabs(); rebuild(); redraw(); };
   function drawTabs() {
     tabs.innerHTML = '';
     tabs.append(el('span', { class: 'seg' },
-      el('span', { class: CAL_TAB === 'HN' ? 'on' : '', onclick: () => { CAL_TAB = 'HN'; plot.view = viewFor(); drawTabs(); rebuild(); redraw(); } }, 'HN / 15N planes'),
-      el('span', { class: CAL_TAB === 'HC' ? 'on' : '', onclick: () => { CAL_TAB = 'HC'; plot.view = viewFor(); drawTabs(); rebuild(); redraw(); } }, 'HN / 13C planes')),
-      el('span', { class: 'hint' }, CAL_TAB === 'HN' ? 'HSQC + HN projections (13C dropped)' : 'HN–13C projections of each 3D (15N dropped): same-HN columns should share their i−1 carbons'));
+      el('span', { class: CAL_TAB === 'HN' ? 'on' : '', onclick: () => setTab('HN') }, 'HN / 15N planes'),
+      el('span', { class: CAL_TAB === 'HC' ? 'on' : '', onclick: () => setTab('HC') }, 'HN / 13C planes')));
+    if (CAL_TAB === 'HC' && groups.length > 1) tabs.append(el('span', { class: 'seg' },
+      el('span', { class: CAL_CG === 'ali' ? 'on' : '', onclick: () => setTab('HC', 'ali') }, 'CA / CB  (10–75 ppm)'),
+      el('span', { class: CAL_CG === 'co' ? 'on' : '', onclick: () => setTab('HC', 'co') }, 'C′  (170–182 ppm)')));
+    tabs.append(el('span', { class: 'hint' }, CAL_TAB === 'HN' ? 'HSQC + HN projection of every 3D (13C dropped)'
+      : 'HN–13C projections (15N dropped) of the ' + (CAL_CG === 'co' ? 'carbonyl spectra' : 'CA/CB spectra') + ': same-HN columns must share their carbons'));
   }
   function rebuild() {
     side.innerHTML = '';
+    const L = list(), A = active();
     side.append(el('div', { class: 'hint' }, CAL_TAB === 'HN'
-      ? 'All planes should show the same peak pattern. Shift a spectrum with ± / ±±, or Auto-align it to the HSQC. Offsets apply instantly to the parent 3D spectrum and all its projections.'
-      : 'Each 3D is projected along 15N. The CBCA(CO)NH carbons must sit on the HNCACB i−1 carbons in the same HN column — slide 13C with ± / ±± until the contours overlap, or use Auto 13C. Applies to the 3D instantly.'),
+      ? 'Every HN-detected spectrum is shown against the HSQC. Shift one with ± / ±±, or Auto-align it. Offsets apply instantly to the parent 3D and all its projections.'
+      : 'Each 3D is projected along 15N. Carbons that two spectra share (e.g. i−1 CA/CB, or C′) must overlap in the same HN column. Slide 13C with ± / ±±, or use Auto 13C against the reference.'),
       el('div', { class: 'hint' }, 'Wheel = zoom (Shift = contour), drag = box zoom, Alt-drag = pan, double-click = reset.'));
-    const L = list();
+    // which spectra take part
+    const chips = el('div', { class: 'row', style: 'gap:4px;margin:2px 0' }, el('span', { class: 'seglbl' }, 'Spectra'));
+    for (const sp of L) chips.append(el('label', { class: 'cfgchip', style: 'cursor:pointer;opacity:' + (isOn(sp) ? 1 : .55), title: sp.file },
+      el('input', { type: 'checkbox', checked: isOn(sp), onchange: e => { e.target.checked ? CAL_HIDE.delete(sp.id) : CAL_HIDE.add(sp.id); redraw(); rebuild(); } }),
+      el('span', { class: 'dot', style: 'background:' + sp.pos.col }), sp === hs ? 'HSQC' : expName(sp)));
+    chips.append(btn('All', () => { L.forEach(s => CAL_HIDE.delete(s.id)); redraw(); rebuild(); }, 'ghost sm'),
+      btn('None', () => { L.forEach(s => { if (s !== hs) CAL_HIDE.add(s.id); }); redraw(); rebuild(); }, 'ghost sm'));
+    side.append(chips);
     if (!L.length) side.append(el('div', { class: 'hint', style: 'color:var(--warn)' }, 'No spectra for this view.'));
-    const ref3 = stripSpecs().find(Q => EXP[Q.type].sign) || stripSpecs()[0];
-    for (const sp of L) {
+    // HC: reference spectrum of this carbon class + batch auto
+    let ref = null;
+    if (CAL_TAB === 'HC') {
+      ref = cRefFor(CAL_CG); const G = cGroupSpecs(CAL_CG);
+      if (G.length) side.append(el('div', { class: 'row' }, el('label', { style: 'min-width:86px' }, '13C reference'),
+        el('select', { onchange: e => { S.cRef = S.cRef || {}; S.cRef[CAL_CG] = e.target.value; rebuild(); } },
+          G.map(Q => el('option', { value: Q.id, selected: ref && Q.id === ref.id }, EXP[Q.type].name + ' · ' + Q.name))),
+        G.length > 1 ? btn('Auto 13C all', () => {
+          const out = []; for (const sp of A) { const P = specById(sp.parent); if (!P || P === ref) continue; const r = alignC(P);
+            out.push(EXP[P.type].name + ' ' + (r ? (r.d >= 0 ? '+' : '') + r.d.toFixed(2) : 'n/a')); }
+          stat.textContent = out.length ? 'Auto 13C vs ' + EXP[ref.type].name + ': ' + out.join(' · ') + ' ppm' : 'Tick at least one non-reference spectrum.';
+          onModelChanged(); redraw(); rebuild(); }, 'sm') : null));
+    } else if (hs && L.length > 2) side.append(el('div', { class: 'row' }, btn('Auto-align all ticked to HSQC', () => {
+      const out = []; for (const sp of A) { if (sp === hs) continue; const r = alignHN(sp);
+        out.push(expName(sp) + (r ? ' ' + r.matched + '/' + r.of : ' n/a')); }
+      stat.textContent = out.length ? 'Aligned (HSQC peaks matched): ' + out.join(' · ') : 'Tick at least one projection.';
+      redraw(); rebuild(); }, 'sm')));
+    for (const sp of A) {
       const parent = sp.parent ? specById(sp.parent) : null;
       const card = el('div', { class: 'specrow', style: 'border-left-color:' + sp.pos.col },
-        el('div', { class: 'nm' }, el('input', { type: 'checkbox', checked: shown.has(sp.id), onchange: e => { e.target.checked ? shown.add(sp.id) : shown.delete(sp.id); redraw(); } }),
+        el('div', { class: 'nm' },
           el('input', { type: 'color', value: sp.pos.col, style: 'width:22px;height:18px;padding:0;border:none', oninput: e => { sp.pos.col = e.target.value; redraw(); } }),
-          el('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px', title: sp.file }, sp.name), el('span', { class: 'meta' }, '+' + sp.pos.lev.toFixed(1) + 'σ')),
+          el('b', {}, sp === hs ? 'HSQC' : expName(sp)),
+          el('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px;color:var(--muted)', title: sp.file }, sp.name),
+          el('span', { class: 'meta' }, '+' + sp.pos.lev.toFixed(1) + 'σ')),
         offRow(sp, 'HN', 0.002, 3), CAL_TAB === 'HN' ? offRow(sp, 'N', 0.02, 2) : offRow(sp, 'C', 0.05, 2));
       if (CAL_TAB === 'HN' && sp !== hs && hs) card.append(el('div', { class: 'row' }, btn('Auto-align to HSQC', () => {
-        const hA = axOf(sp, 'HN'), nA = axOf(sp, 'N');
-        const r = autoAlign(hs, sp); if (!r) { stat.textContent = 'Not enough peaks above the contour level to align.'; return; }
-        setOffset(sp, 'HN', +(sp.axes[hA].offset + r.dH).toFixed(4)); setOffset(sp, 'N', +(sp.axes[nA].offset + r.dN).toFixed(3));
-        stat.textContent = sp.name + ': shifted HN ' + (r.dH >= 0 ? '+' : '') + r.dH.toFixed(3) + ', N ' + (r.dN >= 0 ? '+' : '') + r.dN.toFixed(2) + ' ppm; ' + r.matched + '/' + r.of + ' HSQC peaks matched.';
+        const r = alignHN(sp); if (!r) { stat.textContent = 'Not enough peaks above the contour level to align ' + expName(sp) + '.'; return; }
+        stat.textContent = expName(sp) + ': shifted HN ' + (r.dH >= 0 ? '+' : '') + r.dH.toFixed(3) + ', N ' + (r.dN >= 0 ? '+' : '') + r.dN.toFixed(2) + ' ppm; ' + r.matched + '/' + r.of + ' HSQC peaks matched.';
         redraw(); rebuild(); }, 'sm'),
         el('span', { class: 'hint' }, (() => { const m = matchStats(hs, sp, S.tol.gH, S.tol.gN); return m.n + '/' + m.of + ' HSQC peaks within ±' + S.tol.gH + '/' + S.tol.gN; })())));
-      if (CAL_TAB === 'HC' && parent) card.append(el('div', { class: 'row' }, parent === ref3 ? el('span', { class: 'hint' }, '13C reference') :
-        btn('Auto 13C', () => { const r = estimateCOffset(parent, true); if (r) stat.textContent = parent.name + ': 13C ' + (r.d >= 0 ? '+' : '') + r.d.toFixed(2) + ' ppm (' + r.n + '/' + r.total + ' peak pairs agree).'; onModelChanged(); redraw(); rebuild(); }, 'sm')));
+      if (CAL_TAB === 'HC' && parent) card.append(el('div', { class: 'row' }, parent === ref ? el('span', { class: 'hint' }, '13C reference for ' + (CAL_CG === 'co' ? 'C′' : 'CA/CB')) :
+        btn('Auto 13C', () => { const r = alignC(parent); if (r) stat.textContent = EXP[parent.type].name + ': 13C ' + (r.d >= 0 ? '+' : '') + r.d.toFixed(2) + ' ppm vs ' + EXP[ref.type].name + ' (' + r.n + '/' + r.total + ' peak pairs agree).'; onModelChanged(); redraw(); rebuild(); }, 'sm')));
       side.append(card);
     }
-    if (CAL_TAB === 'HC') { const chk = caReferenceCheck();
-      if (chk) side.append(el('div', { class: 'hint' }, 'Absolute check: mean CA(i) ' + chk.obs.toFixed(2) + ' ppm vs ' + chk.exp.toFixed(2) + ' expected from the sequence (BMRB means, ' + chk.n + ' spin systems).' +
+    if (CAL_TAB === 'HC') { const chk = caReferenceCheck(CAL_CG);
+      if (chk) side.append(el('div', { class: 'hint' }, 'Absolute check: mean ' + chk.atom + ' ' + chk.obs.toFixed(2) + ' ppm vs ' + chk.exp.toFixed(2) + ' expected from the sequence (BMRB means, n = ' + chk.n + ').' +
         (Math.abs(chk.obs - chk.exp) > 1 ? ' A difference > 1 ppm suggests the reference spectrum itself is off.' : ''))); }
     side.append(stat, el('div', { class: 'row' }, btn(first ? 'Close & start assigning' : 'Close', () => F.close())));
   }
@@ -2108,9 +2152,15 @@ function spectraCard() {
   return card('spectra', 'Spectra', S.specs.length, kids);
 }
 function repaintAllLayers() { if (mainPlot) { mainPlot.dirty = true; mainPlot.render(); } repaintStrips(true); }
-function cReference(P) { return stripSpecs().find(Q => Q !== P && EXP[Q.type].sign) || stripSpecs().find(Q => Q !== P && EXP[Q.type].i && EXP[Q.type].m); }
+// 13C is calibrated within a carbon class: CA/CB spectra against each other, C' spectra against each other
+const cGroupSpecs = k => stripSpecs().filter(Q => cClass(Q) === k && axOf(Q, 'C') >= 0);
+function cRefFor(k) {
+  const L = cGroupSpecs(k), pick = S.cRef && S.cRef[k] && L.find(Q => Q.id === S.cRef[k]); if (pick) return pick;
+  return L.find(Q => EXP[Q.type].sign) || L.find(Q => EXP[Q.type].i && EXP[Q.type].m) || L[0] || null;
+}
+function cReference(P) { const r = cRefFor(cClass(P)); return r && r !== P ? r : (cGroupSpecs(cClass(P)).find(Q => Q !== P) || null); }
 function estimateCOffset(P, quiet) {
-  const ref = cReference(P); if (!ref) { setStatus('Need an HNCACB/HNCA to compare with.', true); return null; }
+  const ref = cReference(P); if (!ref) { setStatus('Need another ' + (cClass(P) === 'co' ? 'carbonyl (HNCO / HN(CA)CO)' : 'CA/CB (HNCACB / HNCA …)') + ' spectrum to compare ' + P.name + ' with.', true); return null; }
   const r = estimateC(ref, P);
   if (!r) { setStatus('Too few shared peaks to estimate the 13C offset of ' + P.name + '.', true); return null; }
   pushUndo(); const ca = axOf(P, 'C'); setOffset(P, 'C', +(P.axes[ca].offset + r.d).toFixed(3)); S.ss.forEach(classify);
@@ -2118,14 +2168,15 @@ function estimateCOffset(P, quiet) {
   if (!quiet) onModelChanged();
   return r;
 }
-// absolute check: mean CA of CA-sign HNCACB peaks (50-68 ppm) vs the sequence expectation
-function caReferenceCheck() {
-  const P = stripSpecs().find(Q => EXP[Q.type].sign); if (!P || !S.seq) return null;
-  const vals = S.ss.map(s => s.sh && s.sh.CAi).filter(v => v != null && v > 49 && v < 70);
+// absolute check: mean observed CA (or C') vs the sequence expectation from BMRB means
+function caReferenceCheck(k) {
+  k = k || 'ali'; if (!S.seq || !cGroupSpecs(k).length) return null;
+  const co = k === 'co', roles = co ? ['Ci', 'Cm'] : ['CAi'], lo = co ? 168 : 49, hi = co ? 184 : 70;
+  const vals = []; for (const s of S.ss) for (const r of roles) { const v = s.sh && s.sh[r]; if (v != null && v > lo && v < hi) vals.push(v); }
   if (vals.length < 15) return null;
-  const exp = [...S.seq].map(c => ONE2THREE[c]).filter(t => t && t !== 'GLY').map(t => BMRB_STATS[t].CA.m);
+  const exp = [...S.seq].map(c => ONE2THREE[c]).filter(t => t && (co || t !== 'GLY')).map(t => (BMRB_STATS[t][co ? 'C' : 'CA'] || {}).m).filter(v => v != null);
   const m = vals.reduce((a, b) => a + b, 0) / vals.length, e = exp.reduce((a, b) => a + b, 0) / exp.length;
-  return { obs: m, exp: e - (S.deut ? 0.4 : 0), n: vals.length };
+  return { obs: m, exp: e - (S.deut && !co ? 0.4 : 0), n: vals.length, atom: co ? "C′" : 'CA(i)' };
 }
 function currentCard() {
   const ss = S.cur != null ? ssById(S.cur) : null;
@@ -4112,7 +4163,7 @@ async function loadFiles(files) {
   }
 }
 async function startWork() {
-  // link user-supplied projections; generate missing ones (HN planes for the root pair, HC planes for every HN-detected 3D)
+  // link user-supplied projections; generate missing ones (HN and HC planes for every HN-detected 3D)
   for (const sp of S.specs) if (!sp.children) sp.children = [];
   for (const pr of S.specs.filter(s => EXP[s.type].proj && !s.generated)) {
     const P = S.specs.find(s => s.type === EXP[pr.type].proj && s.ndim === 3 && !projOf(s, 'HN')); if (P) { pr.parent = P.id; pr.kind = 'HN'; P.children.push(pr.id); }
@@ -4120,7 +4171,7 @@ async function startWork() {
   if (!S._levelsSet) { const nRes = S.seq ? S.seq.length : 120; for (const sp of S.specs) if (!sp.generated) autoLevels(sp, nRes); S._levelsSet = true; }
   if (isAssign()) for (const P of stripSpecs()) {
     const lev = +Math.min(P.pos.lev, P.neg.on ? P.neg.lev : P.pos.lev).toFixed(1);
-    if ((P.type === 'HNCACB' || P.type === 'CBCACONH') && !projOf(P, 'HN')) { const pr = makeProjection(P, 'HN'); if (pr) { pr.pos.lev = lev; S.specs.push(pr); } }
+    if (!projOf(P, 'HN')) { const pr = makeProjection(P, 'HN'); if (pr) { pr.pos.lev = lev; S.specs.push(pr); } }
     if (!projOf(P, 'HC')) { const pc = makeProjection(P, 'HC'); if (pc) { pc.pos.lev = lev; S.specs.push(pc); } }
   }
   for (const sp of S.specs) if (sp.parent && !specById(sp.parent)) sp.parent = null;
