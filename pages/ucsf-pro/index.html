@@ -1105,8 +1105,9 @@ function parseLabel(lab, n) {
   while (out.length < n) out.push(null);
   return out.slice(0, n);
 }
-function importSparkyList(sp, text) {
-  const lines = text.split(/\r?\n/); let n = 0, linked = 0;
+function importSparkyList(sp, text, opts) {
+  const lines = text.split(/\r?\n/); let n = 0, linked = 0, merged = 0;
+  const merge = !!(opts && opts.merge);
   for (const line of lines) {
     const t = line.trim(); if (!t || /^assignment/i.test(t)) continue;
     const tk = t.split(/\s+/); if (tk.length < sp.ndim + 1) continue;
@@ -1114,11 +1115,13 @@ function importSparkyList(sp, text) {
     const h = tk.length > sp.ndim + 1 ? Number(tk[sp.ndim + 1]) : 0;
     const raw = nums.map((v, i) => v - sp.axes[i].offset);
     const parts = parseLabel(tk[0], sp.ndim);
-    const pk = newPeak(sp, raw, isFinite(h) ? h : 0, { man: true }); n++;
+    // merge: a peak already at this position (within one data point) takes the label instead of a duplicate
+    let pk = merge ? nearestDupe(sp, raw, 1.0) : null;
+    if (pk) merged++; else { pk = newPeak(sp, raw, isFinite(h) ? h : 0, { man: true }); n++; }
     const hA = axOf(sp, 'HN'), nA = axOf(sp, 'N'), cA = axOf(sp, 'C');
     const pr = parts[nA] || parts[hA];
     if (sp.ndim === 2 && EXP[sp.type].root) {
-      const ss = rootPicked(sp, pk); if (ss && pr) { ss.res = pr.r; linked++; }
+      const ss = pk.ss != null && ssById(pk.ss) ? ssById(pk.ss) : rootPicked(sp, pk); if (ss && pr) { ss.res = pr.r; linked++; }
     } else if (sp.ndim === 3 && hA >= 0 && nA >= 0) {
       const nr = nearestRoot(cp(sp, pk, hA), cp(sp, pk, nA));
       let ss = nr.ss && nr.d <= 1.5 ? nr.ss : (pr ? ssOfRes(pr.r) : null);
@@ -1128,7 +1131,237 @@ function importSparkyList(sp, text) {
     }
   }
   S.ss.forEach(consensus);
-  return { n, linked };
+  return { n, linked, merged };
+}
+
+/* ---------------- Sparky / POKY .save (§6.1) ----------------
+   One .save per spectrum, in Sparky syntax (checked against .save files written by POKY):
+   <user> … <spectrum> name / pathname / dimension / shift / points … <view> contours + <params> … <ornament> peaks.
+   Sparky convention: shown ppm = file ppm + shift, i.e. the app's calibration offset per axis is Sparky's "shift",
+   and a peak "pos" is the shown (calibrated) ppm. Assignments are written as "rs |K16|N| |K16|HN|" plus a label
+   ornament, so Sparky/POKY open them as assigned peaks. */
+const SPARKY_COLORS = { red: '#ff0000', green: '#00ff00', blue: '#0000ff', yellow: '#ffff00', magenta: '#ff00ff', cyan: '#00ffff',
+  orange: '#ffa500', purple: '#a020f0', white: '#ffffff', black: '#000000', gray: '#bebebe', tomato: '#ff6347', turquoise: '#40e0d0',
+  chocolate1: '#ff7f24', fuchsia: '#ff00ff', DodgerBlue2: '#1c86ee', CadetBlue3: '#7ac5cd', LightGreen: '#90ee90', DarkGreen: '#006400',
+  navy: '#000080', maroon: '#b03060', brown: '#a52a2a', gold: '#ffd700', salmon: '#fa8072', violet: '#ee82ee', SeaGreen: '#2e8b57',
+  SteelBlue: '#4682b4', DarkOrange: '#ff8c00', DarkViolet: '#9400d3', firebrick: '#b22222', ForestGreen: '#228b22', RoyalBlue: '#4169e1',
+  DarkCyan: '#008b8b', sienna: '#a0522d', DarkGoldenrod: '#b8860b', SlateGray: '#708090', MidnightBlue: '#191970', OliveDrab: '#6b8e23',
+  orchid: '#da70d6', coral: '#ff7f50', khaki: '#f0e68c', pink: '#ffc0cb', MediumPurple: '#9370db', teal: '#008080' };
+function hexRGB(h) { const m = String(h || '').trim().match(/^#?([0-9a-f]{6})$/i); if (!m) return null; const v = parseInt(m[1], 16); return [v >> 16 & 255, v >> 8 & 255, v & 255]; }
+function sparkyColor(hex) {
+  const c = hexRGB(hex); if (!c) return 'green';
+  let best = 'green', bd = Infinity;
+  for (const k in SPARKY_COLORS) { const q = hexRGB(SPARKY_COLORS[k]); if (k === 'white' || k === 'fuchsia') continue;
+    const d = (c[0] - q[0]) ** 2 + (c[1] - q[1]) ** 2 + (c[2] - q[2]) ** 2; if (d < bd) { bd = d; best = k; } }
+  return best;
+}
+function colorFromSparky(name) {
+  const k = Object.keys(SPARKY_COLORS).find(x => x.toLowerCase() === String(name || '').replace(/\s+/g, '').toLowerCase());
+  return k ? SPARKY_COLORS[k] : null;
+}
+const f6 = v => (+v).toFixed(6), f3 = v => (+v).toFixed(3);
+// file names for spectra written by the app (generated projections get a .ucsf of their own)
+function ucsfNameOf(sp) {
+  if (!sp.generated) return baseName(sp.file);
+  const P = specById(sp.parent), base = P ? P.name : sp.name.replace(/[^\w.-]+/g, '_');
+  return (sp.kind === 'HC' ? 'HC-' : 'HN-') + base + '.ucsf';
+}
+const saveNameOf = sp => ucsfNameOf(sp).replace(/\.ucsf$/i, '') + '.save';
+// Sparky view parameters: offset = data index at the left / top edge (z: plane index), pixels per point = zoom × scale
+function sparkyParams(sp, W, H) {
+  const nd = sp.ndim, { xa, ya } = hnAxes(sp);
+  const za = nd === 3 ? [0, 1, 2].find(a => a !== xa && a !== ya) : -1;
+  let v = sp.view && isFinite(sp.view.xHi) ? sp.view : null;
+  if (!v) { const rx = rangeOf(sp.axes[xa]), ry = rangeOf(sp.axes[ya]);
+    const tx = sp.axes[xa].role === 'HN' ? [5.6, 11.3] : rx;
+    v = { xLo: Math.max(rx[0], tx[0]), xHi: Math.min(rx[1], tx[1]), yLo: ry[0], yHi: ry[1] }; }
+  const ix0 = idxAt(sp.axes[xa], v.xHi), ix1 = idxAt(sp.axes[xa], v.xLo), iy0 = idxAt(sp.axes[ya], v.yHi), iy1 = idxAt(sp.axes[ya], v.yLo);
+  const ppx = W / Math.max(1, Math.abs(ix1 - ix0)), ppy = H / Math.max(1, Math.abs(iy1 - iy0));
+  const off = new Array(nd).fill(0), scale = new Array(nd).fill(1); let zoom = 1;
+  off[xa] = Math.min(ix0, ix1); off[ya] = Math.min(iy0, iy1);
+  if (za >= 0) off[za] = (sp.axes[za].npts - 1) / 2;
+  const px = []; px[xa] = ppx; px[ya] = ppy;
+  if (px[0] != null) { zoom = px[0]; for (const a of [xa, ya]) scale[a] = px[a] / zoom; }
+  else { zoom = 1; for (const a of [xa, ya]) scale[a] = px[a]; }
+  scale[0] = 1;
+  const orient = nd === 3 ? [xa, ya, za] : [xa, ya];
+  return ['<params>', 'orientation ' + orient.join(' '), 'location 120 120', 'size ' + W + ' ' + H,
+    'offset ' + off.map(f6).join(' '), 'scale ' + scale.map(f6).join(' '), 'zoom ' + f6(zoom), 'flags 0', '<end params>'];
+}
+function sparkySaveText(sp, opts) {
+  opts = opts || {};
+  const nd = sp.ndim, ax = sp.axes, L = [];
+  const name = saveNameOf(sp).replace(/\.save$/i, '');
+  const path = opts.pathname || ('../ucsf/' + ucsfNameOf(sp));
+  const rep = (s) => ax.map((a, i) => s(a, i)).join(' ');
+  L.push('<sparky save file>', '<version 3.115>', '<user>', 'set mode 7', 'set saveprompt 0', 'set saveinterval 0', 'set keytimeout 3000',
+    'set cachesize 32', 'set contourgraying 1', 'default print command lpr', 'default print options 2 27 1.000000 1.000000', '<end user>');
+  L.push('<spectrum>', 'name ' + name, 'pathname ' + path, 'dimension ' + nd, 'shift ' + rep(a => f6(a.offset)), 'points ' + rep(a => a.npts),
+    'assignMultiAxisGuess ' + ((1 << nd) - 1), 'assignGuessThreshold 0.000000');
+  ax.forEach((a, i) => L.push('assignRelation ' + (i + 1) + ' 1 '));
+  ax.forEach((a, i) => L.push('assignRange ' + (i + 1) + ' 0.000000'));
+  L.push('assignFormat ' + ax.map((a, i) => '%a' + (i + 1)).join('-'), 'listTool sortBy label', 'listTool nameType assignment', 'listTool sortAxis w1',
+    'listTool showFlags frequency', 'peak.pick 0.000000 0.000000 0.000000 0.000000 0', 'peak.pick-minimum-linewidth ' + rep(() => '0.000000'),
+    'peak.pick-minimum-dropoff 0.00', 'peak.exclusion -1', 'noise.sigma ' + f6(sp.sigma || 0),
+    'ornament.label.size 2.500000', 'ornament.line.size 0.400000', 'ornament.peak.size 1.200000', 'ornament.grid.size 0.400000',
+    'ornament.peakgroup.size 0.800000', 'ornament.deltascale.size 2.000000', 'ornament.selectsize 0.500000', 'ornament.pointersize 0.500000',
+    'ornament.lineendsize 0.500000', '<attached data>', '<end attached data>');
+  const cnt = c => c.on ? (sp.nlev || 10) : 0, base = c => (sp.sigma || 1) * c.lev;
+  L.push('<view>', 'name ' + name, 'precision 0', 'precision_by_units 0 0 0', 'viewmode 0', 'show 1 label line peak grid peakgroup', 'axistype 2',
+    'flags crosshair crosshair2 curpos',
+    'contour.pos ' + cnt(sp.pos) + ' ' + (+base(sp.pos).toPrecision(6)) + ' ' + f6(sp.factor || 1.3) + ' 0.000000 ' + sparkyColor(sp.pos.col),
+    'contour.neg ' + cnt(sp.neg) + ' ' + (-base(sp.neg).toPrecision(6)) + ' ' + f6(sp.factor || 1.3) + ' 0.000000 ' + sparkyColor(sp.neg.col),
+    ...sparkyParams(sp, 600, 500), '<end view>');
+  L.push('<ornament>');
+  const d = ax.map(a => 0.02 * Math.abs(a.swppm || a.sw / a.sf));
+  let id = 0, nAsg = 0;
+  for (const pk of sp.peaks) {
+    if (pk.role === 'x') continue;
+    const pos = ax.map((a, i) => cp(sp, pk, i)), parts = peakParts(sp, pk), lab = sparkyLabel(parts);
+    L.push('type peak', 'color 0 2 0 white', 'flags 1 0 0 0');
+    const note = [pk.role || '', pk.ss != null && ssById(pk.ss) ? ssKey(pk.ss) : ''].filter(Boolean).join(' ');
+    if (note) L.push('note "' + note + '"');
+    L.push('id ' + (++id), 'pos ' + pos.map(f3).join(' '), 'height 0.000 ' + (+(+pk.h || 0).toFixed(3)));
+    if (!lab.split('-').every(t => t === '?')) {
+      if (parts.every(p => p)) { nAsg++;
+        L.push('rs ' + parts.map(p => '|' + groupName(p.r) + '|' + (p.atom === 'HN' && S.atomNaming === 'H' ? 'H' : p.atom) + '|').join(' ') + ' '); }
+      const xy = []; for (let a = 0; a < nd; a++) for (let b = 0; b < nd; b++) if (a !== b) xy.push(f3(pos[a]) + ',' + f3(pos[b] - d[b]));
+      L.push('[', 'type label', 'color 2 0 0 white', 'flags 0 0 0 1', 'mode 2', 'pos ' + pos.map(f3).join(' '), 'label ' + lab, 'xy ' + xy.join(' '), ']');
+    }
+  }
+  L.push('<end ornament>', '<end spectrum>');
+  return { text: L.join('\n') + '\n', peaks: id, assigned: nAsg };
+}
+// Sparky / POKY .save reader: the first <spectrum> only (a .save holds one)
+function parseSparkySave(text) {
+  const lines = String(text).split(/\r?\n/);
+  if (!lines.length || !/^<sparky save file/i.test(lines[0].trim())) throw new Error('not a Sparky .save (first line is not "<sparky save file…>")');
+  const o = { name: '', pathname: '', ndim: 0, shift: null, points: null, contour: {}, peaks: [] };
+  let sec = [], depth = 0, cur = null;
+  const flush = () => { if (cur && cur.pos) o.peaks.push(cur); cur = null; };
+  for (const raw of lines) {
+    const t = raw.trim(); if (!t) continue;
+    const mTag = t.match(/^<(end )?([a-z ]+)>$/i);
+    if (mTag && !/^<sparky|^<version/i.test(t)) {
+      if (mTag[1]) { if (sec[sec.length - 1] === 'ornament') flush(); sec.pop(); } else sec.push(mTag[2].toLowerCase());
+      continue;
+    }
+    const top = sec[sec.length - 1];
+    const k = t.split(/\s+/)[0], rest = t.slice(k.length).trim();
+    if (top === 'spectrum') {
+      if (k === 'name' && !o.name) o.name = rest;
+      else if (k === 'pathname' && !o.pathname) o.pathname = rest;
+      else if (k === 'dimension') o.ndim = +rest;
+      else if (k === 'shift') o.shift = rest.split(/\s+/).map(Number);
+      else if (k === 'points') o.points = rest.split(/\s+/).map(Number);
+    } else if (top === 'view') {
+      const m = t.match(/^contour\.(pos|neg)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$/);
+      if (m && !o.contour[m[1]]) o.contour[m[1]] = { n: +m[2], base: +m[3], factor: +m[4], color: m[6].trim() };
+    } else if (top === 'ornament') {
+      if (t === '[') { depth++; continue; } if (t === ']') { depth = Math.max(0, depth - 1); continue; }
+      if (k === 'type') { if (depth === 0 || rest === 'peak') { flush(); if (rest === 'peak') cur = { depth }; } continue; }
+      if (!cur || depth !== cur.depth) continue;
+      if (k === 'pos') cur.pos = rest.split(/\s+/).map(Number);
+      else if (k === 'height') { const h = rest.split(/\s+/).map(Number); cur.height = h.length > 1 ? h[1] : h[0]; }
+      else if (k === 'rs') { cur.rs = []; const re = /\|([^|]*)\|([^|]*)\|/g; let m; while ((m = re.exec(rest))) cur.rs.push({ group: m[1].trim(), atom: m[2].trim() }); }
+      else if (k === 'note') cur.note = rest.replace(/^"|"$/g, '');
+    }
+  }
+  flush();
+  if (!o.ndim) o.ndim = o.points ? o.points.length : (o.peaks[0] ? o.peaks[0].pos.length : 0);
+  return o;
+}
+// Sparky group name ("K16", "Lys16", "LYS16") -> one-letter + number, as the app's label grammar expects
+function groupToken(g) {
+  const m = String(g || '').match(/^([A-Za-z]+?)(-?\d+)$/); if (!m) return null;
+  const s = m[1].toUpperCase(); const one = s.length === 1 ? s : (AA1[s] || (s.length === 3 ? AA1[s] : null));
+  return one ? one + m[2] : null;
+}
+function saveLabel(rs, nd) {
+  if (!rs || !rs.length) return new Array(nd).fill('?').join('-');
+  let prev = null; const out = [];
+  for (let i = 0; i < nd; i++) { const r = rs[i], g = r ? groupToken(r.group) : null;
+    if (!g || !r.atom || r.atom === '?') { out.push('?'); prev = null; continue; }
+    out.push((g === prev ? '' : g) + r.atom.toUpperCase()); prev = g; }
+  return out.join('-');
+}
+// import a parsed .save into spectrum sp. useShift: take the .save shift as this spectrum's calibration
+// (linked 3D + projections follow); useContours: take its contour levels/colours.
+function importSparkySave(sp, text, opts) {
+  opts = Object.assign({ useShift: true, useContours: true }, opts || {});
+  const o = typeof text === 'string' ? parseSparkySave(text) : text, nd = sp.ndim, warn = [];
+  if (o.ndim && o.ndim !== nd) throw new Error('the .save is ' + o.ndim + 'D, ' + sp.name + ' is ' + nd + 'D');
+  if (o.points && o.points.some((p, i) => p !== sp.axes[i].npts)) warn.push('points ' + o.points.join('×') + ' ≠ ' + sp.axes.map(a => a.npts).join('×'));
+  const shift = (o.shift && o.shift.length === nd ? o.shift : new Array(nd).fill(0)).map(v => isFinite(v) ? v : 0);
+  if (opts.useShift) sp.axes.forEach((a, i) => setOffset(sp, a.role, shift[i]));
+  if (opts.useContours && o.contour.pos) {
+    const c = o.contour.pos, n = o.contour.neg;
+    if (c.base > 0 && sp.sigma > 0) sp.pos.lev = +(c.base / sp.sigma).toFixed(2); sp.pos.on = c.n > 0;
+    if (c.factor > 1) sp.factor = c.factor; if (c.n > 0) sp.nlev = c.n;
+    const pc = colorFromSparky(c.color); if (pc) sp.pos.col = pc;
+    if (n) { if (Math.abs(n.base) > 0 && sp.sigma > 0) sp.neg.lev = +(Math.abs(n.base) / sp.sigma).toFixed(2); sp.neg.on = n.n > 0;
+      const nc = colorFromSparky(n.color); if (nc) sp.neg.col = nc; }
+  }
+  // peaks -> a Sparky list in this spectrum's shown ppm, imported with the list reader (merging onto existing peaks)
+  let txt = '';
+  for (const p of o.peaks) {
+    if (!p.pos || p.pos.length !== nd) continue;
+    const shown = p.pos.map((v, i) => v - shift[i] + sp.axes[i].offset);
+    txt += saveLabel(p.rs, nd) + ' ' + shown.map(v => v.toFixed(4)).join(' ') + ' ' + (isFinite(p.height) ? p.height : 0) + '\n';
+  }
+  const r = importSparkyList(sp, txt, { merge: true });
+  return Object.assign(r, { total: o.peaks.length, warn, shift });
+}
+// Sparky UCSF writer (big-endian float32, tiled); used for the generated HN / HC projections
+function ucsfBytes(sp) {
+  const nd = sp.ndim, ax = sp.axes, N = ax.map(a => a.npts);
+  const B = nd === 2 ? [Math.min(N[0], 128), Math.min(N[1], 128)] : [Math.min(N[0], 16), Math.min(N[1], 16), Math.min(N[2], 128)];
+  const NT = N.map((n, i) => Math.ceil(n / B[i])), tile = B.reduce((a, b) => a * b, 1), ntile = NT.reduce((a, b) => a * b, 1);
+  const H = 180 + 128 * nd, buf = new ArrayBuffer(H + ntile * tile * 4), dv = new DataView(buf), u8 = new Uint8Array(buf);
+  const putStr = (o, s, len) => { for (let i = 0; i < Math.min(len, s.length); i++) u8[o + i] = s.charCodeAt(i) & 127; };
+  // file header (Sparky ucsffile.cc): ident 10s, naxis, ncomponents, encoding, version, owner 9s, date 26s, comment 80s, pad 3, seek_pos (file size)
+  putStr(0, 'UCSF NMR', 10); dv.setUint8(10, nd); dv.setUint8(11, 1); dv.setUint8(13, 2);
+  putStr(14, 'ucsfpro', 9); putStr(23, new Date().toDateString(), 25);
+  putStr(49, (sp.kind === 'HC' ? 'HC' : 'HN') + ' projection (max |v|) of ' + (specById(sp.parent) ? specById(sp.parent).file : sp.name), 79);
+  dv.setUint32(132, buf.byteLength, false);
+  // axis header: nucleus 6s, spectral_shift h, npoints, size, bsize, spectrometer MHz, sweep Hz, centre ppm
+  ax.forEach((a, i) => { const b = 180 + 128 * i;
+    putStr(b, String(a.nuc || '').slice(0, 5), 6); dv.setUint32(b + 8, a.npts, false); dv.setUint32(b + 12, a.npts, false); dv.setUint32(b + 16, B[i], false);
+    dv.setFloat32(b + 20, a.sf, false); dv.setFloat32(b + 24, a.sw, false); dv.setFloat32(b + 28, a.cen, false); });
+  let o = H; const D = sp.data, st = sp.st;
+  if (nd === 2) {
+    for (let t0 = 0; t0 < NT[0]; t0++) for (let t1 = 0; t1 < NT[1]; t1++)
+      for (let r = 0; r < B[0]; r++) for (let c = 0; c < B[1]; c++, o += 4) {
+        const g0 = t0 * B[0] + r, g1 = t1 * B[1] + c; dv.setFloat32(o, g0 < N[0] && g1 < N[1] ? D[g0 * st[0] + g1 * st[1]] : 0, false); }
+  } else {
+    for (let t0 = 0; t0 < NT[0]; t0++) for (let t1 = 0; t1 < NT[1]; t1++) for (let t2 = 0; t2 < NT[2]; t2++)
+      for (let r0 = 0; r0 < B[0]; r0++) for (let r1 = 0; r1 < B[1]; r1++) for (let r2 = 0; r2 < B[2]; r2++, o += 4) {
+        const g0 = t0 * B[0] + r0, g1 = t1 * B[1] + r1, g2 = t2 * B[2] + r2;
+        dv.setFloat32(o, g0 < N[0] && g1 < N[1] && g2 < N[2] ? D[g0 * st[0] + g1 * st[1] + g2 * st[2]] : 0, false); }
+  }
+  return buf;
+}
+async function exportSave(sp) {
+  const r = sparkySaveText(sp);
+  const ok = await wsWrite('save', saveNameOf(sp), r.text, true) || await wsWrite('save', saveNameOf(sp), r.text);
+  if (ok) setStatus('Wrote ' + saveNameOf(sp) + ' (' + r.peaks + ' peaks, ' + r.assigned + ' assigned; pathname ../ucsf/' + ucsfNameOf(sp) + ').');
+  return ok;
+}
+async function exportProjection(sp) {
+  const ok1 = await wsWrite('ucsf', ucsfNameOf(sp), ucsfBytes(sp), true) || await wsWrite('ucsf', ucsfNameOf(sp), ucsfBytes(sp));
+  const ok2 = ok1 && await exportSave(sp);
+  if (ok1 && ok2) setStatus('Wrote ucsf/' + ucsfNameOf(sp) + ' and save/' + saveNameOf(sp) + '.');
+  return ok1 && ok2;
+}
+// which loaded spectrum a .save belongs to: its pathname's file name, then its spectrum name
+function specForSave(o) {
+  const f = baseName(o.pathname || '').toLowerCase(), nm = String(o.name || '').toLowerCase();
+  return S.specs.find(s => ucsfNameOf(s).toLowerCase() === f) || S.specs.find(s => baseName(s.file).toLowerCase() === f)
+    || S.specs.find(s => s.name.toLowerCase() === nm || saveNameOf(s).replace(/\.save$/i, '').toLowerCase() === nm) || null;
+}
+function importSaveReport(sp, r) {
+  setStatus('Imported ' + r.total + ' peaks from .save into ' + sp.name + ' (' + r.n + ' new, ' + r.merged + ' merged onto existing peaks, ' + r.linked +
+    ' assignments linked; shift ' + r.shift.map(v => v.toFixed(3)).join(' / ') + ')' + (r.warn.length ? ' — ' + r.warn.join('; ') : '.'), !!r.warn.length);
 }
 
 /* ---------------- session, undo, autosave ---------------- */
@@ -2083,22 +2316,52 @@ function openStartPoints() {
 
 /* ============================ export / import ============================ */
 function openExport() {
-  const F = floatPanel('export', 'Export / import', 460, 420);
+  const F = floatPanel('export', 'Export / import', 560, 600);
   F.refresh = () => {
     const B = F.body; B.innerHTML = '';
     B.append(el('div', { class: 'hint' }, 'Sparky/POKY peak lists. Labels follow Sparky grammar (a repeated residue is written once: D26N-CA-HN; an i−1 atom names its residue: D26N-L25CA-HN). ' +
       'Unassigned peaks are written ?-?-?. Positions include the calibration offsets.'));
     const only = el('input', { type: 'checkbox' });
     B.append(el('label', { class: 'chk' }, only, 'Assigned peaks only'));
+    const wr = WS.on && WS.canWrite;
     for (const sp of S.specs) {
       if (!sp.peaks.length && sp.generated) continue;
       B.append(el('div', { class: 'row' }, el('span', { style: 'flex:1' }, sp.name, el('span', { class: 'hint' }, '  ' + sp.peaks.length + ' peaks')),
-        btn(WS.on && WS.canWrite ? 'Save to peaks/' : 'Download .list', () => wsWrite('peaks', sp.name.replace(/[^\w.-]+/g, '_') + '.list', sparkyList(sp, only.checked)), 'sm', !sp.peaks.length),
+        btn(wr ? 'Save to peaks/' : 'Download .list', () => wsWrite('peaks', sp.name.replace(/[^\w.-]+/g, '_') + '.list', sparkyList(sp, only.checked)), 'sm', !sp.peaks.length),
         el('span', { class: 'btn ghost sm file' }, 'Import', el('input', { type: 'file', accept: '.list,.txt,.peaks', onchange: e => {
           const f = e.target.files[0]; if (!f) return; f.text().then(t => { pushUndo(); const r = importSparkyList(sp, t); setStatus('Imported ' + r.n + ' peaks into ' + sp.name + ' (' + r.linked + ' linked to spin systems).'); onModelChanged(); }); e.target.value = ''; } }))));
     }
+    // ---- Sparky / POKY .save
+    B.append(el('div', { class: 'seglbl', style: 'margin-top:8px' }, 'Sparky / POKY .save'),
+      el('div', { class: 'hint' }, 'One .save per spectrum, in Sparky syntax: the calibration offsets are written as Sparky "shift", peaks at their calibrated ppm with ' +
+        'their assignments (rs + label), the contour levels and colours. pathname is ../ucsf/<file>, so the .save works from save/ next to ucsf/. ' +
+        'Generated HN / HC projections are written as ucsf/HN-<3D>.ucsf / HC-<3D>.ucsf with a .save of their own.'));
+    const useShift = el('input', { type: 'checkbox', checked: true }), useCont = el('input', { type: 'checkbox', checked: true });
+    B.append(el('label', { class: 'chk' }, useShift, 'On import, use the .save "shift" as the calibration offsets (a 3D and its projections move together)'),
+      el('label', { class: 'chk' }, useCont, 'On import, use its contour levels and colours'));
+    const doImport = (sp, t) => { try { pushUndo(); const r = importSparkySave(sp, t, { useShift: useShift.checked, useContours: useCont.checked }); importSaveReport(sp, r); onModelChanged(); F.refresh(); }
+      catch (err) { logErr('import .save into ' + sp.name, err.message); } };
+    for (const sp of S.specs) {
+      const gen = !!sp.generated;
+      B.append(el('div', { class: 'row' }, el('span', { style: 'flex:1' }, sp.name, el('span', { class: 'hint' }, '  → ' + saveNameOf(sp))),
+        gen ? btn(wr ? 'Write .ucsf + .save' : 'Download .ucsf + .save', () => exportProjection(sp), 'sm', false, 'ucsf/' + ucsfNameOf(sp) + ' and save/' + saveNameOf(sp))
+            : btn(wr ? 'Save to save/' : 'Download .save', () => exportSave(sp), 'sm'),
+        el('span', { class: 'btn ghost sm file' }, 'Import .save', el('input', { type: 'file', accept: '.save', onchange: e => {
+          const f = e.target.files[0]; if (!f) return; f.text().then(t => doImport(sp, t)); e.target.value = ''; } }))));
+    }
+    B.append(el('div', { class: 'row' },
+      btn(wr ? 'Write .save for every spectrum' : 'Download .save for every spectrum', async () => { let k = 0; for (const sp of S.specs) if (!sp.generated && await exportSave(sp)) k++; setStatus('Wrote ' + k + ' .save file(s).'); }, 'sm'),
+      btn(wr ? 'Write all projections (.ucsf + .save)' : 'Download all projections (.ucsf + .save)', async () => { let k = 0; for (const sp of S.specs) if (sp.generated && await exportProjection(sp)) k++; setStatus('Wrote ' + k + ' projection(s) as .ucsf + .save.'); }, 'ghost sm', !S.specs.some(s => s.generated))));
+    if (WS.on) {
+      const sv = WS.entries.filter(e => e.path.startsWith(wsPathJoin(WS.sub, 'save') + '/') && /\.save$/i.test(e.path) && !e.path.slice(wsPathJoin(WS.sub, 'save').length + 1).includes('/'));
+      if (sv.length) B.append(el('div', { class: 'hint', style: 'margin-top:4px' }, '.save files in save/ of ' + WS.name + ' (matched to a loaded spectrum by their pathname):'),
+        ...sv.map(e => el('div', { class: 'row' }, el('span', { class: 'mono', style: 'flex:1' }, e.path.split('/').pop()),
+          btn('Import', async () => { try { const t = await wsText(e); const o = parseSparkySave(t), sp = specForSave(o);
+            if (!sp) { setStatus('No loaded spectrum matches ' + e.path.split('/').pop() + ' (pathname ' + (o.pathname || '—') + ').', true); return; }
+            doImport(sp, o); } catch (err) { logErr('import ' + e.path, err.message); } }, 'ghost sm'))));
+    }
     B.append(el('div', { class: 'seglbl', style: 'margin-top:8px' }, 'Session'),
-      el('div', { class: 'hint' }, 'A session (.session.json) stores spin systems with their peaks, sequential links, residue numbers, calibration offsets, per-atom shifts and display settings — not the spectra, so open the same .ucsf files first. Sessions from earlier versions still load. Sparky .save export comes in a later phase.'),
+      el('div', { class: 'hint' }, 'A session (.session.json) stores spin systems with their peaks, sequential links, residue numbers, calibration offsets, per-atom shifts and display settings — not the spectra, so open the same .ucsf files first. Sessions from earlier versions still load. For Sparky / POKY use the .save files above.'),
       el('div', { class: 'row' }, btn(WS.on && WS.canWrite ? 'Save session to save/' : 'Save session (.json)', () => wsWrite('save', wsBase() + '.session.json', sessionJSON())),
         el('span', { class: 'btn ghost file' }, 'Load session…', el('input', { type: 'file', accept: '.json', onchange: e => {
           const f = e.target.files[0]; if (!f) return; f.text().then(t => { try { pushUndo(); const miss = loadSession(t); setStatus('Session loaded' + (miss.length ? ' — missing spectra: ' + miss.join(', ') : '.'), !!miss.length); onModelChanged(); } catch (err) { logErr('load session', err.message); } }); e.target.value = ''; } }))));
