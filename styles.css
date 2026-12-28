@@ -494,6 +494,7 @@ h3 {
   min-height: 44px;
   align-items: center;
   justify-content: center;
+  text-align: center;
   border: 1px solid hsl(var(--border));
   border-radius: 8px;
   background: hsl(var(--card));
